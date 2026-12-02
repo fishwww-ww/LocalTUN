@@ -1,13 +1,17 @@
 package sshutil
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 )
+
+var defaultIdentityNames = []string{"id_ed25519", "id_rsa"}
 
 type Options struct {
 	User     string
@@ -17,24 +21,48 @@ type Options struct {
 }
 
 func BuildClientConfig(opts Options) (*ssh.ClientConfig, error) {
-	identity, err := ResolveIdentity(opts.Identity)
+	identities, err := ResolveIdentities(opts.Identity)
 	if err != nil {
 		return nil, err
 	}
 
-	keyData, err := os.ReadFile(identity)
-	if err != nil {
-		return nil, fmt.Errorf("读取密钥文件 %s 失败: %w", identity, err)
-	}
+	explicit := strings.TrimSpace(opts.Identity) != ""
+	var (
+		signers []ssh.Signer
+		errs    []error
+	)
+	for _, identity := range identities {
+		keyData, err := os.ReadFile(identity)
+		if err != nil {
+			wrapped := fmt.Errorf("读取密钥文件 %s 失败: %w", identity, err)
+			if explicit {
+				return nil, wrapped
+			}
+			errs = append(errs, wrapped)
+			continue
+		}
 
-	signer, err := ssh.ParsePrivateKey(keyData)
-	if err != nil {
-		return nil, fmt.Errorf("解析密钥失败: %w", err)
+		signer, err := ssh.ParsePrivateKey(keyData)
+		if err != nil {
+			wrapped := fmt.Errorf("解析密钥 %s 失败: %w", identity, err)
+			if explicit {
+				return nil, wrapped
+			}
+			errs = append(errs, wrapped)
+			continue
+		}
+		signers = append(signers, signer)
+	}
+	if len(signers) == 0 {
+		if len(errs) == 1 {
+			return nil, errs[0]
+		}
+		return nil, errors.Join(errs...)
 	}
 
 	return &ssh.ClientConfig{
 		User:            opts.User,
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signers...)},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         10 * time.Second,
 	}, nil
@@ -58,23 +86,39 @@ func DialOptions(opts Options) (*ssh.Client, error) {
 }
 
 func ResolveIdentity(path string) (string, error) {
+	identities, err := ResolveIdentities(path)
+	if err != nil {
+		return "", err
+	}
+	return identities[0], nil
+}
+
+func ResolveIdentities(path string) ([]string, error) {
+	path = strings.TrimSpace(path)
 	if path != "" {
-		return expandHome(path)
+		expanded, err := expandHome(path)
+		if err != nil {
+			return nil, err
+		}
+		return []string{expanded}, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("获取 home 目录失败: %w", err)
+		return nil, fmt.Errorf("获取 home 目录失败: %w", err)
 	}
-	candidates := []string{
-		filepath.Join(home, ".ssh", "id_ed25519"),
-		filepath.Join(home, ".ssh", "id_rsa"),
-	}
-	for _, candidate := range candidates {
+	candidates := make([]string, 0, len(defaultIdentityNames))
+	existing := make([]string, 0, len(defaultIdentityNames))
+	for _, name := range defaultIdentityNames {
+		candidate := filepath.Join(home, ".ssh", name)
+		candidates = append(candidates, candidate)
 		if _, err := os.Stat(candidate); err == nil {
-			return candidate, nil
+			existing = append(existing, candidate)
 		}
 	}
-	return candidates[0], nil
+	if len(existing) == 0 {
+		return nil, fmt.Errorf("未找到默认 SSH 私钥（已检查 %s），请通过 -i 指定私钥路径", strings.Join(candidates, ", "))
+	}
+	return existing, nil
 }
 
 func expandHome(path string) (string, error) {

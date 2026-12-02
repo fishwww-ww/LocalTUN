@@ -85,15 +85,11 @@ func runInteractive(parent context.Context, rawTarget string, tgt target.Target,
 	if err != nil {
 		return err
 	}
-	identity, err := sshutil.ResolveIdentity(opts.identity)
-	if err != nil {
-		return err
-	}
 	client, err := sshutil.DialOptions(sshutil.Options{
 		User:     tgt.User,
 		Host:     tgt.Host,
 		Port:     tgt.Port,
-		Identity: identity,
+		Identity: opts.identity,
 	})
 	if err != nil {
 		return err
@@ -157,8 +153,14 @@ func startDetached(rawTarget string, tgt target.Target, opts connectOptions) err
 	if err != nil {
 		return err
 	}
-	identity, err := sshutil.ResolveIdentity(opts.identity)
+	identities, err := sshutil.ResolveIdentities(opts.identity)
 	if err != nil {
+		return err
+	}
+	if _, err := sshutil.BuildClientConfig(sshutil.Options{
+		User:     tgt.User,
+		Identity: opts.identity,
+	}); err != nil {
 		return err
 	}
 	store, err := sessionstore.DefaultStore()
@@ -187,8 +189,10 @@ func startDetached(rawTarget string, tgt target.Target, opts connectOptions) err
 		"connect", rawTarget,
 		"--detached-run",
 		"--session-id", id,
-		"--identity", identity,
 		"--local-proxy", localProxy,
+	}
+	if strings.TrimSpace(opts.identity) != "" {
+		childArgs = append(childArgs, "--identity", identities[0])
 	}
 	if tgt.Port != target.DefaultPort {
 		childArgs = append(childArgs, "--port", strconv.Itoa(tgt.Port))
@@ -230,10 +234,11 @@ func runDetachedWatcher(parent context.Context, rawTarget string, tgt target.Tar
 	if err != nil {
 		return err
 	}
-	identity, err := sshutil.ResolveIdentity(opts.identity)
+	identities, err := sshutil.ResolveIdentities(opts.identity)
 	if err != nil {
 		return err
 	}
+	identityLabel := strings.Join(identities, ",")
 	store, err := sessionstore.DefaultStore()
 	if err != nil {
 		return err
@@ -251,7 +256,7 @@ func runDetachedWatcher(parent context.Context, rawTarget string, tgt target.Tar
 			User:     tgt.User,
 			Host:     tgt.Host,
 			Port:     tgt.Port,
-			Identity: identity,
+			Identity: opts.identity,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%s %s: %v\n", ui.Prefix("LocalTUN"), ui.Warning("SSH connect failed"), err)
@@ -271,7 +276,7 @@ func runDetachedWatcher(parent context.Context, rawTarget string, tgt target.Tar
 			User:       tgt.User,
 			Host:       tgt.Host,
 			SSHPort:    tgt.Port,
-			Identity:   identity,
+			Identity:   identityLabel,
 			LocalProxy: localProxy,
 			RemotePort: remotePort,
 			PID:        os.Getpid(),
